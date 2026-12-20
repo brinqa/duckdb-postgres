@@ -95,6 +95,10 @@ public:
 	static PostgresVersion ExtractPostgresVersion(const string &version);
 
 	static string EscapeConnectionString(const string &input);
+	//! Rewrites a keyword/value or URI connection string into a keyword/value connection string that connects to the
+	//! given host and port. A negative connect_timeout keeps the timeout of the original connection string.
+	static string ReplaceConnectionHost(const string &connection_string, const string &host, int32_t port,
+	                                    int32_t connect_timeout = -1);
 	static string ExtractConnectionOption(const KeyValueSecret &kv_secret, const string &name);
 	static string WriteLiteralsCommaSeparated(const vector<string> &literals);
 	static string WriteIdentifier(const string &identifier);

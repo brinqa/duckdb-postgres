@@ -126,6 +126,21 @@ jobs:
         docker logs yugabyte 2>&1 | tail -100
         exit 1
 
+    # yb_servers() reports the container host name. The runner cannot resolve it, so the tserver probe and the
+    # direct tserver connections only work after the name is mapped to the container address.
+    - name: Make the YugabyteDB tserver address resolvable
+      env:
+        PGHOST: localhost
+        PGPORT: '5433'
+        PGUSER: yugabyte
+        PGPASSWORD: yugabyte
+      run: |
+        YB_IP=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' yugabyte)
+        YB_TSERVER_HOST=$(psql -d yugabyte -At -c "SELECT host FROM yb_servers() LIMIT 1")
+        echo "tserver host: ${YB_TSERVER_HOST}, container address: ${YB_IP}"
+        echo "${YB_IP} ${YB_TSERVER_HOST}" | sudo tee -a /etc/hosts
+        pg_isready -h "${YB_TSERVER_HOST}" -p 5433
+
     - name: Setup YugabyteDB test data
       env:
         PGHOST: localhost
@@ -142,6 +157,7 @@ jobs:
         PGUSER: yugabyte
         PGPASSWORD: yugabyte
         YUGABYTE_TEST_DATABASE_AVAILABLE: 1
+        YUGABYTE_TSERVER_REACHABLE: 1
         LOCAL_EXTENSION_REPO: 'build/release/repository'
       run: |
         make test

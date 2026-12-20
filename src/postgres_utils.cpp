@@ -720,6 +720,41 @@ string PostgresUtils::EscapeConnectionString(const string &input) {
 	return result;
 }
 
+string PostgresUtils::ReplaceConnectionHost(const string &connection_string, const string &host, int32_t port,
+                                            int32_t connect_timeout) {
+	char *parse_error = nullptr;
+	PQconninfoOption *options = PQconninfoParse(connection_string.c_str(), &parse_error);
+	if (!options) {
+		// the message can quote parts of the connection string, so it is not passed on
+		if (parse_error) {
+			PQfreemem(parse_error);
+		}
+		throw InvalidInputException("Failed to parse the PostgreSQL connection string");
+	}
+	// the options that select the server are replaced, all the others are kept
+	string result;
+	for (auto option = options; option->keyword; option++) {
+		if (!option->val) {
+			continue;
+		}
+		string keyword = option->keyword;
+		bool replaced = keyword == "host" || keyword == "hostaddr" || keyword == "port";
+		if (connect_timeout >= 0 && keyword == "connect_timeout") {
+			replaced = true;
+		}
+		if (replaced) {
+			continue;
+		}
+		result += keyword + "=" + EscapeConnectionString(option->val) + " ";
+	}
+	PQconninfoFree(options);
+	result += "host=" + EscapeConnectionString(host) + " port=" + std::to_string(port);
+	if (connect_timeout >= 0) {
+		result += " connect_timeout=" + std::to_string(connect_timeout);
+	}
+	return result;
+}
+
 string PostgresUtils::ExtractConnectionOption(const KeyValueSecret &kv_secret, const string &name) {
 	Value input_val = kv_secret.TryGetValue(name);
 	if (input_val.IsNull()) {

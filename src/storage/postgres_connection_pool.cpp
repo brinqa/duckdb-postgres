@@ -50,8 +50,7 @@ std::unique_ptr<PostgresConnection> PostgresConnectionPool::CreateNewConnection(
 }
 
 std::unique_ptr<PostgresConnection> PostgresConnectionPool::CreateConnectionToHost(const string &host, int32_t port) {
-	string tserver_dsn = postgres_catalog.GetConnectionString();
-	tserver_dsn += StringUtil::Format(" host='%s' port=%d", host, port);
+	string tserver_dsn = PostgresUtils::ReplaceConnectionHost(postgres_catalog.GetConnectionString(), host, port);
 	auto conn = PostgresConnection::Open(tserver_dsn, postgres_catalog.attach_path);
 	conn.SetInstanceType(postgres_catalog.GetPostgresVersion().type_v);
 	return make_uniq<PostgresConnection>(std::move(conn));
