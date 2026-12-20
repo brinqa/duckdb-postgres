@@ -26,7 +26,8 @@ PostgresTableEntry::PostgresTableEntry(Catalog &catalog, SchemaCatalogEntry &sch
       postgres_names(std::move(info.postgres_names)), yb_num_tablets(info.yb_num_tablets),
       yb_num_hash_key_columns(info.yb_num_hash_key_columns),
       yb_hash_partition_columns(std::move(info.yb_hash_partition_columns)),
-      yb_tablet_hash_ranges(std::move(info.yb_tablet_hash_ranges)) {
+      yb_tablet_hash_ranges(std::move(info.yb_tablet_hash_ranges)),
+      yb_range_task_filters(std::move(info.yb_range_task_filters)) {
 	D_ASSERT(postgres_types.size() == columns.LogicalColumnCount());
 	approx_num_pages.store(info.approx_num_pages, std::memory_order_release);
 }
@@ -65,6 +66,7 @@ TableFunction PostgresTableEntry::GetScanFunction(ClientContext &context, unique
 	result->yb_num_hash_key_columns = yb_num_hash_key_columns;
 	result->yb_hash_partition_columns = yb_hash_partition_columns;
 	result->yb_tablet_hash_ranges = yb_tablet_hash_ranges;
+	result->yb_range_task_filters = yb_range_task_filters;
 	PostgresScanFunction::PrepareBind(pg_catalog.GetPostgresVersion(), context, *result,
 	                                  approx_num_pages.load(std::memory_order_acquire), pg_catalog);
 

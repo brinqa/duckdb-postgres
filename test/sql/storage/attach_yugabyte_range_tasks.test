@@ -1,0 +1,194 @@
+# name: test/sql/storage/attach_yugabyte_range_tasks.test
+# description: Test that the parallel YugabyteDB scan reads every tablet of a range-sharded table with its own key range
+# group: [storage]
+
+require postgres_scanner
+
+require-env YUGABYTE_TEST_DATABASE_AVAILABLE
+
+statement ok
+ATTACH 'dbname=postgresscanner' AS yb_setup (TYPE POSTGRES)
+
+statement ok
+CALL postgres_execute('yb_setup', 'DROP TABLE IF EXISTS range_tasks_int')
+
+statement ok
+CALL postgres_execute('yb_setup', 'CREATE TABLE range_tasks_int (id INTEGER, v TEXT, PRIMARY KEY (id ASC)) SPLIT AT VALUES ((1000), (2000), (3000))')
+
+statement ok
+CALL postgres_execute('yb_setup', 'INSERT INTO range_tasks_int SELECT g, ''v'' || g FROM generate_series(1, 4000) g')
+
+statement ok
+CALL postgres_execute('yb_setup', 'DROP TABLE IF EXISTS range_tasks_composite')
+
+statement ok
+CALL postgres_execute('yb_setup', 'CREATE TABLE range_tasks_composite (a INTEGER, b INTEGER, v TEXT, PRIMARY KEY (a ASC, b ASC)) SPLIT AT VALUES ((10, 5), (20))')
+
+statement ok
+CALL postgres_execute('yb_setup', 'INSERT INTO range_tasks_composite SELECT g / 10, g % 10, ''v'' || g FROM generate_series(0, 299) g')
+
+statement ok
+CALL postgres_execute('yb_setup', 'DROP TABLE IF EXISTS range_tasks_ts')
+
+statement ok
+CALL postgres_execute('yb_setup', 'CREATE TABLE range_tasks_ts (ts TIMESTAMP, v INTEGER, PRIMARY KEY (ts ASC)) SPLIT AT VALUES ((''2024-01-01 00:00:10''), (''2024-01-01 00:00:20''))')
+
+statement ok
+CALL postgres_execute('yb_setup', 'INSERT INTO range_tasks_ts SELECT ''2024-01-01''::TIMESTAMP + (g || '' seconds'')::INTERVAL, g FROM generate_series(0, 29) g')
+
+# descending keys and text keys are not split into key ranges
+statement ok
+CALL postgres_execute('yb_setup', 'DROP TABLE IF EXISTS range_tasks_desc')
+
+statement ok
+CALL postgres_execute('yb_setup', 'CREATE TABLE range_tasks_desc (id INTEGER, v TEXT, PRIMARY KEY (id DESC)) SPLIT AT VALUES ((3000), (2000), (1000))')
+
+statement ok
+CALL postgres_execute('yb_setup', 'INSERT INTO range_tasks_desc SELECT g, ''v'' || g FROM generate_series(1, 4000) g')
+
+statement ok
+CALL postgres_execute('yb_setup', 'DROP TABLE IF EXISTS range_tasks_text')
+
+statement ok
+CALL postgres_execute('yb_setup', 'CREATE TABLE range_tasks_text (k TEXT, v INTEGER, PRIMARY KEY (k ASC)) SPLIT AT VALUES ((''b''), (''m''), (''t''))')
+
+statement ok
+CALL postgres_execute('yb_setup', 'INSERT INTO range_tasks_text SELECT chr(97 + g % 26) || g, g FROM generate_series(1, 2600) g')
+
+statement ok
+DETACH yb_setup
+
+statement ok
+SET threads=4
+
+statement ok
+SET pg_yb_parallel_scan=true
+
+statement ok
+ATTACH 'dbname=postgresscanner' AS yb (TYPE POSTGRES)
+
+statement ok
+CALL enable_logging('PostgresQueryLog')
+
+# === single integer key: one task per tablet, every task reads the key range of its tablet ===
+query II
+SELECT count(*), sum(id) FROM yb.range_tasks_int
+----
+4000	8002000
+
+query I
+SELECT regexp_extract(query, 'WHERE (.*) TO STDOUT', 1) AS key_range
+FROM duckdb_logs_parsed('PostgresQueryLog')
+WHERE query LIKE 'COPY%range_tasks_int%'
+ORDER BY key_range
+----
+("id") < (1000))
+("id") >= (1000) AND ("id") < (2000))
+("id") >= (2000) AND ("id") < (3000))
+("id") >= (3000))
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# === compound key, the second split point only sets the first column ===
+query II
+SELECT count(*), sum(b) FROM yb.range_tasks_composite
+----
+300	1350
+
+query I
+SELECT regexp_extract(query, 'WHERE (.*) TO STDOUT', 1) AS key_range
+FROM duckdb_logs_parsed('PostgresQueryLog')
+WHERE query LIKE 'COPY%range_tasks_composite%'
+ORDER BY key_range
+----
+("a") >= (20))
+("a", "b") < (10, 5))
+("a", "b") >= (10, 5) AND ("a") < (20))
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# === timestamp key ===
+query II
+SELECT count(*), sum(v) FROM yb.range_tasks_ts
+----
+30	435
+
+query I
+SELECT regexp_extract(query, 'WHERE (.*) TO STDOUT', 1) AS key_range
+FROM duckdb_logs_parsed('PostgresQueryLog')
+WHERE query LIKE 'COPY%range_tasks_ts%'
+ORDER BY key_range
+----
+("ts") < ('2024-01-01 00:00:10'))
+("ts") >= ('2024-01-01 00:00:10') AND ("ts") < ('2024-01-01 00:00:20'))
+("ts") >= ('2024-01-01 00:00:20'))
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# === descending and text keys are read by a single task without a key range ===
+query II
+SELECT count(*), sum(id) FROM yb.range_tasks_desc
+----
+4000	8002000
+
+query II
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%WHERE%')
+FROM duckdb_logs_parsed('PostgresQueryLog')
+WHERE query LIKE 'COPY%range_tasks_desc%'
+----
+1	0
+
+query I
+SELECT count(*) FROM yb.range_tasks_text
+----
+2600
+
+query II
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%WHERE%')
+FROM duckdb_logs_parsed('PostgresQueryLog')
+WHERE query LIKE 'COPY%range_tasks_text%'
+----
+1	0
+
+statement ok
+CALL disable_logging()
+
+# === a filter on the key combines with the key range of the task ===
+query II
+SELECT count(*), sum(id) FROM yb.range_tasks_int WHERE id BETWEEN 900 AND 2100
+----
+1201	1801500
+
+# === Cleanup ===
+statement ok
+DETACH yb
+
+statement ok
+RESET pg_yb_parallel_scan
+
+statement ok
+RESET threads
+
+statement ok
+ATTACH 'dbname=postgresscanner' AS yb_setup (TYPE POSTGRES)
+
+statement ok
+CALL postgres_execute('yb_setup', 'DROP TABLE IF EXISTS range_tasks_int')
+
+statement ok
+CALL postgres_execute('yb_setup', 'DROP TABLE IF EXISTS range_tasks_composite')
+
+statement ok
+CALL postgres_execute('yb_setup', 'DROP TABLE IF EXISTS range_tasks_ts')
+
+statement ok
+CALL postgres_execute('yb_setup', 'DROP TABLE IF EXISTS range_tasks_desc')
+
+statement ok
+CALL postgres_execute('yb_setup', 'DROP TABLE IF EXISTS range_tasks_text')
+
+statement ok
+DETACH yb_setup

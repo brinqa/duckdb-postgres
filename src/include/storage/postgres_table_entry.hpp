@@ -15,6 +15,7 @@
 #include "duckdb/common/unordered_map.hpp"
 #include "postgres_utils.hpp"
 #include "yugabyte_hash_ranges.hpp"
+#include "yugabyte_range_splits.hpp"
 
 namespace duckdb {
 
@@ -46,6 +47,9 @@ struct PostgresTableInfo {
 	vector<string> yb_hash_partition_columns;
 	//! The hash range of every tablet, empty if YugabyteDB did not report the tablet bounds
 	vector<YugabyteHashRange> yb_tablet_hash_ranges;
+	//! The key range filter of every tablet of a range-sharded table, empty if the table cannot be split into key
+	//! ranges
+	vector<string> yb_range_task_filters;
 };
 
 class PostgresTableEntry : public TableCatalogEntry {
@@ -81,6 +85,7 @@ public:
 	idx_t yb_num_hash_key_columns = 0;
 	vector<string> yb_hash_partition_columns;
 	vector<YugabyteHashRange> yb_tablet_hash_ranges;
+	vector<string> yb_range_task_filters;
 };
 
 } // namespace duckdb

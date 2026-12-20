@@ -154,10 +154,15 @@ void PostgresScanFunction::PrepareBind(PostgresVersion version, ClientContext &c
 		if (context.TryGetCurrentSetting("pg_yb_parallel_scan", yb_parallel_val) && !yb_parallel_val.IsNull()) {
 			yb_parallel = BooleanValue::Get(yb_parallel_val);
 		}
-		// only hash ranges can split a scan: every worker of a range-sharded table would read the whole table
+		// a scan is only split with hash ranges or key ranges: every worker would read the whole table otherwise
 		bool has_hash_ranges = bind_data.yb_num_hash_key_columns > 0 && !bind_data.yb_hash_partition_columns.empty();
-		if (!yb_parallel || !bind_data.read_only || bind_data.use_text_protocol || !has_hash_ranges) {
+		bool has_key_ranges = bind_data.yb_num_hash_key_columns == 0 && !bind_data.yb_range_task_filters.empty();
+		if (!yb_parallel || !bind_data.read_only || bind_data.use_text_protocol ||
+		    !(has_hash_ranges || has_key_ranges)) {
 			bind_data.max_threads = 1;
+		} else if (has_key_ranges) {
+			bind_data.yb_num_tasks = bind_data.yb_range_task_filters.size();
+			bind_data.max_threads = bind_data.yb_num_tasks;
 		} else {
 			idx_t tasks_per_tablet = 1;
 			Value tasks_per_tablet_val;
@@ -170,7 +175,8 @@ void PostgresScanFunction::PrepareBind(PostgresVersion version, ClientContext &c
 			auto tablet_ranges = has_tablet_ranges ? bind_data.yb_tablet_hash_ranges
 			                                       : YugabyteHashRanges::Equal(bind_data.yb_num_tablets);
 			bind_data.yb_task_hash_ranges = YugabyteHashRanges::Split(tablet_ranges, tasks_per_tablet);
-			bind_data.max_threads = bind_data.yb_task_hash_ranges.size();
+			bind_data.yb_num_tasks = bind_data.yb_task_hash_ranges.size();
+			bind_data.max_threads = bind_data.yb_num_tasks;
 		}
 	}
 }
@@ -246,7 +252,8 @@ static bool ContainsCastToVarchar(const PostgresType &type) {
 }
 
 static void PostgresInitInternal(ClientContext &context, const PostgresBindData *bind_data_p,
-                                 PostgresLocalState &lstate, idx_t task_min, idx_t task_max) {
+                                 PostgresLocalState &lstate, idx_t task_min, idx_t task_max,
+                                 const string &key_range_filter = string()) {
 	D_ASSERT(bind_data_p);
 	D_ASSERT(task_min <= task_max);
 
@@ -293,7 +300,9 @@ static void PostgresInitInternal(ClientContext &context, const PostgresBindData 
 
 	lstate.exec = false;
 	lstate.done = false;
-	if (bind_data->pages_approx > 0) {
+	if (!key_range_filter.empty()) {
+		filter = "WHERE " + key_range_filter;
+	} else if (bind_data->pages_approx > 0) {
 		filter = StringUtil::Format("WHERE ctid BETWEEN '(%d,0)'::tid AND '(%d,0)'::tid", task_min, task_max);
 	} else if (bind_data->version.type_v == PostgresInstanceType::YUGABYTE && bind_data->yb_num_hash_key_columns > 0 &&
 	           !bind_data->yb_hash_partition_columns.empty()) {
@@ -421,9 +430,8 @@ static unique_ptr<GlobalTableFunctionState> PostgresInitGlobalState(ClientContex
 		PostgresGetSnapshot(context, bind_data.version, bind_data, *result);
 	}
 
-	if (bind_data.version.type_v == PostgresInstanceType::YUGABYTE && bind_data.yb_num_hash_key_columns > 0 &&
-	    bind_data.max_threads > 1) {
-		result->yb_num_tasks = bind_data.yb_task_hash_ranges.size();
+	if (bind_data.version.type_v == PostgresInstanceType::YUGABYTE && bind_data.max_threads > 1) {
+		result->yb_num_tasks = bind_data.yb_num_tasks;
 	}
 
 	return std::move(result);
@@ -437,15 +445,18 @@ static bool PostgresParallelStateNext(ClientContext &context, const FunctionData
 	lock_guard<mutex> parallel_lock(gstate.lock);
 	lstate.batch_idx = gstate.batch_idx++;
 
-	if (bind_data->version.type_v == PostgresInstanceType::YUGABYTE && bind_data->yb_num_hash_key_columns > 0 &&
-	    gstate.yb_num_tasks > 0) {
+	if (bind_data->version.type_v == PostgresInstanceType::YUGABYTE && gstate.yb_num_tasks > 0) {
 		if (gstate.yb_hash_idx >= gstate.yb_num_tasks) {
 			lstate.done = true;
 			return false;
 		}
-		auto &hash_range = bind_data->yb_task_hash_ranges[gstate.yb_hash_idx];
-		gstate.yb_hash_idx++;
-		PostgresInitInternal(context, bind_data, lstate, hash_range.first_hash_code, hash_range.last_hash_code);
+		idx_t task = gstate.yb_hash_idx++;
+		if (bind_data->yb_num_hash_key_columns > 0) {
+			auto &hash_range = bind_data->yb_task_hash_ranges[task];
+			PostgresInitInternal(context, bind_data, lstate, hash_range.first_hash_code, hash_range.last_hash_code);
+		} else {
+			PostgresInitInternal(context, bind_data, lstate, 0, 0, bind_data->yb_range_task_filters[task]);
+		}
 		return true;
 	}
 

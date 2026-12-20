@@ -27,7 +27,8 @@ add_library(
   postgres_utils.cpp
   postgres_logging.cpp
   postgres_oauth.cpp
-  yugabyte_hash_ranges.cpp)
+  yugabyte_hash_ranges.cpp
+  yugabyte_range_splits.cpp)
 set(ALL_OBJECT_FILES
     ${ALL_OBJECT_FILES} $<TARGET_OBJECTS:postgres_ext_library>
     PARENT_SCOPE)

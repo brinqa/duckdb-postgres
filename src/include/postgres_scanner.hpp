@@ -64,8 +64,13 @@ public:
 	vector<string> yb_hash_partition_columns;
 	//! The hash range of every tablet, empty if YugabyteDB did not report the tablet bounds
 	vector<YugabyteHashRange> yb_tablet_hash_ranges;
-	//! The hash ranges of the parallel scan tasks, one task per range
+	//! The key range filter of every tablet of a range-sharded table, empty if the table cannot be split into key
+	//! ranges
+	vector<string> yb_range_task_filters;
+	//! The hash ranges of the parallel scan tasks of a hash-sharded table, one task per range
 	vector<YugabyteHashRange> yb_task_hash_ranges;
+	//! The number of parallel scan tasks of a YugabyteDB table, 0 if the table is scanned by a single task
+	idx_t yb_num_tasks = 0;
 
 public:
 	void SetTablePages(idx_t approx_num_pages);

@@ -198,8 +198,44 @@ static void LoadYugabyteTabletHashRanges(PostgresTransaction &transaction, Postg
 	}
 }
 
+//! Builds the key range filter of every tablet of a range-sharded table from the split points of the table. The
+//! filters stay empty if the table cannot be split into key ranges.
+static void LoadYugabyteRangeTaskFilters(PostgresTransaction &transaction, PostgresTableInfo &table_info,
+                                         const string &escaped_table) {
+	string primary_key_query =
+	    StringUtil::Format("SELECT a.attname, t.typname, (i.indoption[(k.ordinality - 1)::int] & 1) <> 0 "
+	                       "FROM pg_index i "
+	                       "CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ordinality) "
+	                       "JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum "
+	                       "JOIN pg_type t ON t.oid = a.atttypid "
+	                       "WHERE i.indrelid = '%s'::regclass AND i.indisprimary "
+	                       "ORDER BY k.ordinality",
+	                       escaped_table);
+	string split_clause_query = StringUtil::Format("SELECT yb_get_range_split_clause('%s'::regclass)", escaped_table);
+	try {
+		auto primary_key_result = transaction.Query(primary_key_query);
+		auto split_clause_result = transaction.Query(split_clause_query);
+		if (!primary_key_result || !split_clause_result || split_clause_result->Count() == 0 ||
+		    split_clause_result->IsNull(0, 0)) {
+			return;
+		}
+		vector<YugabytePrimaryKeyColumn> primary_key;
+		for (idx_t r = 0; r < primary_key_result->Count(); r++) {
+			YugabytePrimaryKeyColumn column;
+			column.name = primary_key_result->GetString(r, 0);
+			column.type_name = primary_key_result->GetString(r, 1);
+			column.descending = primary_key_result->GetBool(r, 2);
+			primary_key.push_back(std::move(column));
+		}
+		table_info.yb_range_task_filters =
+		    YugabyteRangeSplits::BuildTaskFilters(primary_key, split_clause_result->GetString(0, 0));
+	} catch (...) {
+		table_info.yb_range_task_filters.clear();
+	}
+}
+
 static void LoadYugabyteTableProperties(PostgresTransaction &transaction, PostgresTableInfo &table_info,
-                                        const string &schema_name, bool has_tablet_view) {
+                                        const string &schema_name, bool has_tablet_metadata) {
 	string qualified =
 	    KeywordHelper::WriteQuoted(schema_name, '"') + "." + KeywordHelper::WriteQuoted(table_info.GetTableName(), '"');
 	string escaped = StringUtil::Replace(qualified, "'", "''");
@@ -237,15 +273,22 @@ static void LoadYugabyteTableProperties(PostgresTransaction &transaction, Postgr
 			table_info.yb_num_hash_key_columns = 0;
 		}
 	}
-	if (has_tablet_view && table_info.yb_num_tablets > 1 && table_info.yb_num_hash_key_columns > 0) {
+	if (!has_tablet_metadata || table_info.yb_num_tablets <= 1) {
+		return;
+	}
+	if (table_info.yb_num_hash_key_columns > 0) {
 		LoadYugabyteTabletHashRanges(transaction, table_info, schema_name);
+	} else {
+		LoadYugabyteRangeTaskFilters(transaction, table_info, escaped);
 	}
 }
 
-//! yb_local_tablets does not exist on old YugabyteDB versions, and a failed query would abort the transaction
-static bool HasYugabyteTabletView(PostgresTransaction &transaction) {
+//! yb_local_tablets and yb_get_range_split_clause do not exist on old YugabyteDB versions, and a failed query would
+//! abort the transaction
+static bool HasYugabyteTabletMetadata(PostgresTransaction &transaction) {
 	try {
-		auto result = transaction.Query("SELECT to_regclass('pg_catalog.yb_local_tablets') IS NOT NULL");
+		auto result = transaction.Query("SELECT to_regclass('pg_catalog.yb_local_tablets') IS NOT NULL AND "
+		                                "to_regproc('pg_catalog.yb_get_range_split_clause') IS NOT NULL");
 		return result && result->Count() > 0 && result->GetBool(0, 0);
 	} catch (...) {
 		return false;
@@ -278,10 +321,10 @@ void PostgresTableSet::CreateEntries(PostgresTransaction &transaction, PostgresR
 	if (info) {
 		tables.push_back(std::move(info));
 	}
-	bool has_tablet_view = is_yugabyte && !tables.empty() && HasYugabyteTabletView(transaction);
+	bool has_tablet_metadata = is_yugabyte && !tables.empty() && HasYugabyteTabletMetadata(transaction);
 	for (auto &tbl_info : tables) {
 		if (is_yugabyte) {
-			LoadYugabyteTableProperties(transaction, *tbl_info, schema.name, has_tablet_view);
+			LoadYugabyteTableProperties(transaction, *tbl_info, schema.name, has_tablet_metadata);
 		}
 		auto table_entry = make_shared_ptr<PostgresTableEntry>(catalog, schema, *tbl_info);
 		CreateEntry(transaction, std::move(table_entry));

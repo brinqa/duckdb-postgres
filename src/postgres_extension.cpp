@@ -292,7 +292,8 @@ static void LoadInternal(ExtensionLoader &loader) {
 	// YugabyteDB-specific options
 	config.AddExtensionOption(
 	    "pg_yb_parallel_scan",
-	    "Enable hash-code parallel scanning on YugabyteDB. Workers use separate REPEATABLE READ "
+	    "Enable parallel scanning on YugabyteDB: a hash-sharded table is read in ranges of hash codes and a "
+	    "range-sharded table in ranges of its primary key, one range per tablet. Workers use separate REPEATABLE READ "
 	    "transactions without a shared snapshot, so concurrent writes may cause inconsistent reads. "
 	    "Safe for read-only or append-only tables.",
 	    LogicalType::BOOLEAN, Value::BOOLEAN(false));
