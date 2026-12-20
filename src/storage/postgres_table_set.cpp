@@ -173,8 +173,33 @@ void PostgresTableSet::AddColumnOrConstraint(optional_ptr<PostgresTransaction> t
 	}
 }
 
+//! Reads the hash range of every tablet of a hash-sharded table. The ranges stay empty if YugabyteDB does not report
+//! the tablets of the table, e.g. because the node that answers does not host all of them.
+static void LoadYugabyteTabletHashRanges(PostgresTransaction &transaction, PostgresTableInfo &table_info,
+                                         const string &schema_name) {
+	string tablets_query = StringUtil::Format(
+	    "SELECT encode(partition_key_start, 'hex'), encode(partition_key_end, 'hex') FROM yb_local_tablets "
+	    "WHERE namespace_name = current_database() AND ysql_schema_name = %s AND table_name = %s "
+	    "AND state = 'TABLET_DATA_READY'",
+	    KeywordHelper::WriteQuoted(schema_name), KeywordHelper::WriteQuoted(table_info.GetTableName()));
+	try {
+		auto result = transaction.Query(tablets_query);
+		if (!result) {
+			return;
+		}
+		vector<std::pair<string, string>> tablet_bounds;
+		for (idx_t r = 0; r < result->Count(); r++) {
+			tablet_bounds.emplace_back(result->GetString(r, 0), result->GetString(r, 1));
+		}
+		table_info.yb_tablet_hash_ranges =
+		    YugabyteHashRanges::FromTabletBounds(tablet_bounds, table_info.yb_num_tablets);
+	} catch (...) {
+		table_info.yb_tablet_hash_ranges.clear();
+	}
+}
+
 static void LoadYugabyteTableProperties(PostgresTransaction &transaction, PostgresTableInfo &table_info,
-                                        const string &schema_name) {
+                                        const string &schema_name, bool has_tablet_view) {
 	string qualified =
 	    KeywordHelper::WriteQuoted(schema_name, '"') + "." + KeywordHelper::WriteQuoted(table_info.GetTableName(), '"');
 	string escaped = StringUtil::Replace(qualified, "'", "''");
@@ -212,6 +237,19 @@ static void LoadYugabyteTableProperties(PostgresTransaction &transaction, Postgr
 			table_info.yb_num_hash_key_columns = 0;
 		}
 	}
+	if (has_tablet_view && table_info.yb_num_tablets > 1 && table_info.yb_num_hash_key_columns > 0) {
+		LoadYugabyteTabletHashRanges(transaction, table_info, schema_name);
+	}
+}
+
+//! yb_local_tablets does not exist on old YugabyteDB versions, and a failed query would abort the transaction
+static bool HasYugabyteTabletView(PostgresTransaction &transaction) {
+	try {
+		auto result = transaction.Query("SELECT to_regclass('pg_catalog.yb_local_tablets') IS NOT NULL");
+		return result && result->Count() > 0 && result->GetBool(0, 0);
+	} catch (...) {
+		return false;
+	}
 }
 
 void PostgresTableSet::CreateEntries(PostgresTransaction &transaction, PostgresResult &result, idx_t start, idx_t end) {
@@ -240,9 +278,10 @@ void PostgresTableSet::CreateEntries(PostgresTransaction &transaction, PostgresR
 	if (info) {
 		tables.push_back(std::move(info));
 	}
+	bool has_tablet_view = is_yugabyte && !tables.empty() && HasYugabyteTabletView(transaction);
 	for (auto &tbl_info : tables) {
 		if (is_yugabyte) {
-			LoadYugabyteTableProperties(transaction, *tbl_info, schema.name);
+			LoadYugabyteTableProperties(transaction, *tbl_info, schema.name, has_tablet_view);
 		}
 		auto table_entry = make_shared_ptr<PostgresTableEntry>(catalog, schema, *tbl_info);
 		CreateEntry(transaction, std::move(table_entry));

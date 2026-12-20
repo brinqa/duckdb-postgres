@@ -296,6 +296,11 @@ static void LoadInternal(ExtensionLoader &loader) {
 	    "transactions without a shared snapshot, so concurrent writes may cause inconsistent reads. "
 	    "Safe for read-only or append-only tables.",
 	    LogicalType::BOOLEAN, Value::BOOLEAN(false));
+	config.AddExtensionOption("pg_yb_tasks_per_tablet",
+	                          "Number of scan tasks per tablet for the YugabyteDB parallel scan (pg_yb_parallel_scan). "
+	                          "Every task reads an equal part of the hash range of its tablet, so a value above 1 lets "
+	                          "several workers read a large tablet. 0 is the same as 1",
+	                          LogicalType::UBIGINT, Value::UBIGINT(1));
 	config.AddExtensionOption("pg_yb_tserver_probe_timeout",
 	                          "Connect timeout in seconds for tserver reachability probes during ATTACH",
 	                          LogicalType::UINTEGER, Value::UINTEGER(2));

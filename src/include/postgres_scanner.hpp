@@ -13,6 +13,7 @@
 #include "postgres_connection.hpp"
 #include "postgres_parameters.hpp"
 #include "storage/postgres_connection_pool.hpp"
+#include "yugabyte_hash_ranges.hpp"
 
 namespace duckdb {
 class PostgresCatalog;
@@ -61,6 +62,10 @@ public:
 	idx_t yb_num_tablets = 0;
 	idx_t yb_num_hash_key_columns = 0;
 	vector<string> yb_hash_partition_columns;
+	//! The hash range of every tablet, empty if YugabyteDB did not report the tablet bounds
+	vector<YugabyteHashRange> yb_tablet_hash_ranges;
+	//! The hash ranges of the parallel scan tasks, one task per range
+	vector<YugabyteHashRange> yb_task_hash_ranges;
 
 public:
 	void SetTablePages(idx_t approx_num_pages);

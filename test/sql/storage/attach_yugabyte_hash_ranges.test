@@ -1,0 +1,99 @@
+# name: test/sql/storage/attach_yugabyte_hash_ranges.test
+# description: Test that the parallel YugabyteDB scan reads the hash range of every tablet, not equal hash ranges
+# group: [storage]
+
+require postgres_scanner
+
+require-env YUGABYTE_TEST_DATABASE_AVAILABLE
+
+# 65536 hash codes do not divide evenly into 7 tablets: YugabyteDB starts tablet N at floor(N * 65536 / 7),
+# which is 9362, 18724, 28086, 37449, 46811 and 56173
+statement ok
+ATTACH 'dbname=postgresscanner' AS yb_setup (TYPE POSTGRES)
+
+statement ok
+CALL postgres_execute('yb_setup', 'DROP TABLE IF EXISTS hash_ranges_7')
+
+statement ok
+CALL postgres_execute('yb_setup', 'CREATE TABLE hash_ranges_7 (id INTEGER PRIMARY KEY, v TEXT) SPLIT INTO 7 TABLETS')
+
+statement ok
+CALL postgres_execute('yb_setup', 'INSERT INTO hash_ranges_7 SELECT g, ''v'' || g FROM generate_series(1, 5000) g')
+
+# the tablet boundaries as the server reports them (the first tablet has no start key)
+query I
+SELECT first_hash_code
+FROM postgres_query('yb_setup', 'SELECT (get_byte(partition_key_start, 0) << 8) + get_byte(partition_key_start, 1) AS first_hash_code FROM yb_local_tablets WHERE table_name = ''hash_ranges_7'' AND length(partition_key_start) = 2')
+ORDER BY first_hash_code
+----
+9362
+18724
+28086
+37449
+46811
+56173
+
+statement ok
+DETACH yb_setup
+
+statement ok
+SET threads=4
+
+statement ok
+SET pg_yb_parallel_scan=true
+
+statement ok
+ATTACH 'dbname=postgresscanner' AS yb (TYPE POSTGRES)
+
+statement ok
+CALL enable_logging('PostgresQueryLog')
+
+query I
+SELECT count(*) FROM yb.hash_ranges_7
+----
+5000
+
+# every task reads exactly the hash codes of one tablet
+query II
+SELECT
+	regexp_extract(query, 'BETWEEN (\d+) AND (\d+)', 1)::INTEGER AS first_hash_code,
+	regexp_extract(query, 'BETWEEN (\d+) AND (\d+)', 2)::INTEGER AS last_hash_code
+FROM duckdb_logs_parsed('PostgresQueryLog')
+WHERE query LIKE '%yb_hash_code%'
+ORDER BY first_hash_code
+----
+0	9361
+9362	18723
+18724	28085
+28086	37448
+37449	46810
+46811	56172
+56173	65535
+
+statement ok
+CALL disable_logging()
+
+# the rows of all tasks add up: no row is read twice, none is skipped
+query II
+SELECT count(*), sum(id) FROM yb.hash_ranges_7
+----
+5000	12502500
+
+# === Cleanup ===
+statement ok
+DETACH yb
+
+statement ok
+RESET pg_yb_parallel_scan
+
+statement ok
+RESET threads
+
+statement ok
+ATTACH 'dbname=postgresscanner' AS yb_setup (TYPE POSTGRES)
+
+statement ok
+CALL postgres_execute('yb_setup', 'DROP TABLE IF EXISTS hash_ranges_7')
+
+statement ok
+DETACH yb_setup

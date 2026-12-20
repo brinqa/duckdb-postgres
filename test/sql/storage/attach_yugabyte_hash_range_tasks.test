@@ -1,0 +1,137 @@
+# name: test/sql/storage/attach_yugabyte_hash_range_tasks.test
+# description: Test that pg_yb_tasks_per_tablet splits the hash range of every YugabyteDB tablet into more scan tasks
+# group: [storage]
+
+require postgres_scanner
+
+require-env YUGABYTE_TEST_DATABASE_AVAILABLE
+
+statement ok
+ATTACH 'dbname=postgresscanner' AS yb_setup (TYPE POSTGRES)
+
+statement ok
+CALL postgres_execute('yb_setup', 'DROP TABLE IF EXISTS hash_range_tasks_3')
+
+statement ok
+CALL postgres_execute('yb_setup', 'CREATE TABLE hash_range_tasks_3 (id INTEGER PRIMARY KEY, v TEXT) SPLIT INTO 3 TABLETS')
+
+statement ok
+CALL postgres_execute('yb_setup', 'INSERT INTO hash_range_tasks_3 SELECT g, ''v'' || g FROM generate_series(1, 5000) g')
+
+statement ok
+DETACH yb_setup
+
+statement ok
+SET threads=4
+
+statement ok
+SET pg_yb_parallel_scan=true
+
+statement ok
+ATTACH 'dbname=postgresscanner' AS yb (TYPE POSTGRES)
+
+query I
+SELECT current_setting('pg_yb_tasks_per_tablet')
+----
+1
+
+# === one task per tablet is the default ===
+statement ok
+CALL enable_logging('PostgresQueryLog')
+
+query I
+SELECT count(*) FROM yb.hash_range_tasks_3
+----
+5000
+
+query II
+SELECT
+	regexp_extract(query, 'BETWEEN (\d+) AND (\d+)', 1)::INTEGER AS first_hash_code,
+	regexp_extract(query, 'BETWEEN (\d+) AND (\d+)', 2)::INTEGER AS last_hash_code
+FROM duckdb_logs_parsed('PostgresQueryLog')
+WHERE query LIKE '%yb_hash_code%'
+ORDER BY first_hash_code
+----
+0	21844
+21845	43689
+43690	65535
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# === two tasks per tablet: every tablet range is cut in two, no task crosses a tablet boundary ===
+statement ok
+SET pg_yb_tasks_per_tablet=2
+
+query I
+SELECT count(*) FROM yb.hash_range_tasks_3
+----
+5000
+
+query II
+SELECT
+	regexp_extract(query, 'BETWEEN (\d+) AND (\d+)', 1)::INTEGER AS first_hash_code,
+	regexp_extract(query, 'BETWEEN (\d+) AND (\d+)', 2)::INTEGER AS last_hash_code
+FROM duckdb_logs_parsed('PostgresQueryLog')
+WHERE query LIKE '%yb_hash_code%'
+ORDER BY first_hash_code
+----
+0	10921
+10922	21844
+21845	32766
+32767	43689
+43690	54612
+54613	65535
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# === a value of 0 means one task per tablet ===
+statement ok
+SET pg_yb_tasks_per_tablet=0
+
+query I
+SELECT count(*) FROM yb.hash_range_tasks_3
+----
+5000
+
+query I
+SELECT count(*)
+FROM duckdb_logs_parsed('PostgresQueryLog')
+WHERE query LIKE '%yb_hash_code%'
+----
+3
+
+statement ok
+CALL disable_logging()
+
+# the rows of all tasks add up: no row is read twice, none is skipped
+statement ok
+SET pg_yb_tasks_per_tablet=5
+
+query II
+SELECT count(*), sum(id) FROM yb.hash_range_tasks_3
+----
+5000	12502500
+
+# === Cleanup ===
+statement ok
+DETACH yb
+
+statement ok
+RESET pg_yb_tasks_per_tablet
+
+statement ok
+RESET pg_yb_parallel_scan
+
+statement ok
+RESET threads
+
+statement ok
+ATTACH 'dbname=postgresscanner' AS yb_setup (TYPE POSTGRES)
+
+statement ok
+CALL postgres_execute('yb_setup', 'DROP TABLE IF EXISTS hash_range_tasks_3')
+
+statement ok
+DETACH yb_setup

@@ -159,7 +159,18 @@ void PostgresScanFunction::PrepareBind(PostgresVersion version, ClientContext &c
 		if (!yb_parallel || !bind_data.read_only || bind_data.use_text_protocol || !has_hash_ranges) {
 			bind_data.max_threads = 1;
 		} else {
-			bind_data.max_threads = bind_data.yb_num_tablets;
+			idx_t tasks_per_tablet = 1;
+			Value tasks_per_tablet_val;
+			if (context.TryGetCurrentSetting("pg_yb_tasks_per_tablet", tasks_per_tablet_val) &&
+			    !tasks_per_tablet_val.IsNull()) {
+				tasks_per_tablet = MaxValue<idx_t>(UBigIntValue::Get(tasks_per_tablet_val), 1);
+			}
+			// the hash range of every tablet, or equal ranges if YugabyteDB did not report the tablets
+			bool has_tablet_ranges = !bind_data.yb_tablet_hash_ranges.empty();
+			auto tablet_ranges = has_tablet_ranges ? bind_data.yb_tablet_hash_ranges
+			                                       : YugabyteHashRanges::Equal(bind_data.yb_num_tablets);
+			bind_data.yb_task_hash_ranges = YugabyteHashRanges::Split(tablet_ranges, tasks_per_tablet);
+			bind_data.max_threads = bind_data.yb_task_hash_ranges.size();
 		}
 	}
 }
@@ -412,7 +423,7 @@ static unique_ptr<GlobalTableFunctionState> PostgresInitGlobalState(ClientContex
 
 	if (bind_data.version.type_v == PostgresInstanceType::YUGABYTE && bind_data.yb_num_hash_key_columns > 0 &&
 	    bind_data.max_threads > 1) {
-		result->yb_num_tasks = bind_data.max_threads;
+		result->yb_num_tasks = bind_data.yb_task_hash_ranges.size();
 	}
 
 	return std::move(result);
@@ -432,11 +443,9 @@ static bool PostgresParallelStateNext(ClientContext &context, const FunctionData
 			lstate.done = true;
 			return false;
 		}
-		idx_t range_size = 65536 / gstate.yb_num_tasks;
-		idx_t range_min = gstate.yb_hash_idx * range_size;
-		idx_t range_max = (gstate.yb_hash_idx == gstate.yb_num_tasks - 1) ? 65535 : range_min + range_size - 1;
+		auto &hash_range = bind_data->yb_task_hash_ranges[gstate.yb_hash_idx];
 		gstate.yb_hash_idx++;
-		PostgresInitInternal(context, bind_data, lstate, range_min, range_max);
+		PostgresInitInternal(context, bind_data, lstate, hash_range.first_hash_code, hash_range.last_hash_code);
 		return true;
 	}
 
