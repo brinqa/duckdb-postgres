@@ -163,5 +163,32 @@ SELECT sum(id) FROM yb.range_write_test
 statement ok
 DROP TABLE yb.range_write_test
 
+# === Range table with several tablets: the parallel scan setting must not read rows once per worker ===
+statement ok
+CALL postgres_execute('yb', 'DROP TABLE IF EXISTS range_split_tablets')
+
+statement ok
+CALL postgres_execute('yb', 'CREATE TABLE range_split_tablets (id INTEGER, v TEXT, PRIMARY KEY (id ASC)) SPLIT AT VALUES ((1000), (2000), (3000))')
+
+statement ok
+CALL postgres_execute('yb', 'INSERT INTO range_split_tablets SELECT g, ''v'' || g FROM generate_series(1, 4000) g')
+
+statement ok
+CALL pg_clear_cache()
+
+statement ok
+SET pg_yb_parallel_scan=true
+
+query II
+SELECT count(*), sum(id) FROM yb.range_split_tablets
+----
+4000	8002000
+
+statement ok
+RESET pg_yb_parallel_scan
+
+statement ok
+CALL postgres_execute('yb', 'DROP TABLE range_split_tablets')
+
 statement ok
 DETACH yb

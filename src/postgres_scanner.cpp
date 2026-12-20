@@ -154,7 +154,9 @@ void PostgresScanFunction::PrepareBind(PostgresVersion version, ClientContext &c
 		if (context.TryGetCurrentSetting("pg_yb_parallel_scan", yb_parallel_val) && !yb_parallel_val.IsNull()) {
 			yb_parallel = BooleanValue::Get(yb_parallel_val);
 		}
-		if (!yb_parallel || !bind_data.read_only || bind_data.use_text_protocol) {
+		// only hash ranges can split a scan: every worker of a range-sharded table would read the whole table
+		bool has_hash_ranges = bind_data.yb_num_hash_key_columns > 0 && !bind_data.yb_hash_partition_columns.empty();
+		if (!yb_parallel || !bind_data.read_only || bind_data.use_text_protocol || !has_hash_ranges) {
 			bind_data.max_threads = 1;
 		} else {
 			bind_data.max_threads = bind_data.yb_num_tablets;
