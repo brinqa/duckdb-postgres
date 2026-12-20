@@ -20,6 +20,7 @@
 #include "storage/postgres_schema_set.hpp"
 #include "storage/postgres_connection_pool.hpp"
 #include "storage/postgres_secret_storage.hpp"
+#include "yugabyte_topology.hpp"
 
 namespace duckdb {
 class PostgresCatalog;
@@ -93,6 +94,10 @@ public:
 
 	static dbconnector::attached::AttachedCatalog Lookup(ClientContext &ctx, const string &name);
 
+	const YugabyteTopology &GetYugabyteTopology() const {
+		return yb_topology;
+	}
+
 	void ClearCache();
 
 	//! Whether or not this catalog should search a specific type with the standard priority
@@ -129,6 +134,7 @@ private:
 	std::string rds_token;
 	std::chrono::steady_clock::time_point rds_token_last_refreshed;
 	std::string connection_string;
+	YugabyteTopology yb_topology;
 };
 
 } // namespace duckdb

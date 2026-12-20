@@ -7,3 +7,5 @@ cmake-build-debug
 duckdb_unittest_tempdir
 .envrc
 docker-compose.yml
+# CocoIndex Code (ccc)
+/.cocoindex_code/
