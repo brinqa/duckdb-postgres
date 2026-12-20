@@ -41,7 +41,7 @@ jobs:
   linux-yugabyte:
     name: YugabyteDB Tests
     needs: format-check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     env:
       GEN: ninja
@@ -154,7 +154,7 @@ jobs:
   linux-tests:
     name: Linux Tests
     needs: format-check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     env:
       GEN: ninja
@@ -236,7 +236,7 @@ jobs:
   linux-pgbouncer:
     name: Linux PgBouncer
     needs: linux-tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     strategy:
       matrix:
@@ -368,7 +368,7 @@ jobs:
   linux-relassert:
     name: Linux RelAssert
     needs: linux-tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     strategy:
       matrix:
