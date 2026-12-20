@@ -59,6 +59,8 @@ public:
 	vector<unique_ptr<PostgresResult>> ExecuteQueries(ClientContext &context, const string &queries);
 
 	PostgresVersion GetPostgresVersion(ClientContext &context);
+	//! Marks the connection with the instance type of the server it is connected to
+	void SetInstanceType(PostgresInstanceType instance_type);
 
 	vector<IndexInfo> GetIndexInfo(const string &table_name);
 

@@ -182,10 +182,14 @@ PostgresVersion PostgresConnection::GetPostgresVersion(ClientContext &context) {
 	if (yb_pos != string::npos) {
 		version.type_v = PostgresInstanceType::YUGABYTE;
 	}
-	if (connection) {
-		connection->instance_type = version.type_v;
-	}
+	SetInstanceType(version.type_v);
 	return version;
+}
+
+void PostgresConnection::SetInstanceType(PostgresInstanceType instance_type) {
+	if (connection) {
+		connection->instance_type = instance_type;
+	}
 }
 
 bool PostgresConnection::IsOpen() {

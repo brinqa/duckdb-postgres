@@ -90,6 +90,56 @@ SELECT count(*) FROM yb.range_single
 statement ok
 DETACH yb
 
+# === Every pooled connection is reset the YugabyteDB way, never with DISCARD ALL ===
+# Only the connection that detects the server version used to be marked as YugabyteDB. Every other connection the
+# pool creates fell back to DISCARD ALL when it was returned to the pool.
+statement ok
+RESET pg_connection_cache
+
+statement ok
+RESET pg_connection_limit
+
+statement ok
+ATTACH 'dbname=postgresscanner' AS yb (TYPE POSTGRES)
+
+statement ok
+CALL postgres_execute('yb', 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements')
+
+statement ok
+CALL postgres_execute('yb', 'SELECT pg_stat_statements_reset()')
+
+# two open transactions hold two pooled connections at the same time, so the pool has to create a second one
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+query I con1
+SELECT count(*) FROM yb.test
+----
+4
+
+query I con2
+SELECT count(*) FROM yb.test
+----
+4
+
+# returning both connections to the pool resets them
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+query I
+SELECT count(*) FROM postgres_query('yb', 'SELECT 1 FROM pg_stat_statements WHERE query ILIKE ''DISCARD ALL%''')
+----
+0
+
+statement ok
+DETACH yb
+
 # === Restore defaults ===
 statement ok
 RESET pg_connection_cache

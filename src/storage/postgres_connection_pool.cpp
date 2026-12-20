@@ -43,6 +43,9 @@ PostgresPoolConnection PostgresConnectionPool::GetConnection() {
 
 std::unique_ptr<PostgresConnection> PostgresConnectionPool::CreateNewConnection() {
 	auto conn = PostgresConnection::Open(postgres_catalog.GetConnectionString(), postgres_catalog.attach_path);
+	// the connection that detects the server version is marked by the detection itself, every other connection of a
+	// YugabyteDB catalog has to be marked here to be reset the YugabyteDB way
+	conn.SetInstanceType(postgres_catalog.GetPostgresVersion().type_v);
 	return make_uniq<PostgresConnection>(std::move(conn));
 }
 
@@ -50,6 +53,7 @@ std::unique_ptr<PostgresConnection> PostgresConnectionPool::CreateConnectionToHo
 	string tserver_dsn = postgres_catalog.GetConnectionString();
 	tserver_dsn += StringUtil::Format(" host='%s' port=%d", host, port);
 	auto conn = PostgresConnection::Open(tserver_dsn, postgres_catalog.attach_path);
+	conn.SetInstanceType(postgres_catalog.GetPostgresVersion().type_v);
 	return make_uniq<PostgresConnection>(std::move(conn));
 }
 
