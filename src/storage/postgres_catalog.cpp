@@ -30,8 +30,22 @@ unique_ptr<SecretEntry> GetSecret(ClientContext &context, const string &secret_n
 	return nullptr;
 }
 
+//! YugabyteDB exports snapshots only if the tservers run with the preview flag ysql_enable_pg_export_snapshot, and a
+//! failed export aborts its transaction, so the export is tried in a transaction of its own
+static bool ProbeYugabyteSnapshotExport(ClientContext &context, PostgresConnection &conn) {
+	try {
+		conn.Execute(context, "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+	} catch (const std::exception &) {
+		return false;
+	}
+	auto result = conn.TryQuery(context, "SELECT pg_export_snapshot()");
+	conn.TryQuery(context, "ROLLBACK");
+	return result != nullptr;
+}
+
 static void DiscoverYugabyteTopology(ClientContext &context, PostgresConnection &conn, const string &connection_string,
                                      YugabyteTopology &topology) {
+	topology.snapshot_export_available = ProbeYugabyteSnapshotExport(context, conn);
 	auto result =
 	    conn.TryQuery(context, "SELECT host, port, node_type, cloud, region, zone, public_ip FROM yb_servers()");
 	if (!result) {

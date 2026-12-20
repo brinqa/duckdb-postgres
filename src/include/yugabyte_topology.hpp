@@ -26,6 +26,8 @@ struct YugabyteTserver {
 struct YugabyteTopology {
 	vector<YugabyteTserver> tservers;
 	bool direct_connect_available = false;
+	//! Whether the tservers export snapshots (ysql_enable_pg_export_snapshot), so parallel workers can share one
+	bool snapshot_export_available = false;
 };
 
 } // namespace duckdb

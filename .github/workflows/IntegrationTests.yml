@@ -70,11 +70,13 @@ jobs:
           postgresql-client
 
     - name: Start YugabyteDB
+      # ysql_enable_pg_export_snapshot is a preview flag: the tserver does not start without allowed_preview_flags_csv
       run: |
         docker run -d --name yugabyte \
           -p 5433:5433 -p 7000:7000 -p 9000:9000 \
           yugabytedb/yugabyte:2025.1.4.0-b103 \
-          bin/yugabyted start --daemon=false
+          bin/yugabyted start --daemon=false \
+          --tserver_flags=ysql_enable_pg_export_snapshot=true,allowed_preview_flags_csv=ysql_enable_pg_export_snapshot
 
     - name: Cache Key
       id: cache_key
@@ -158,6 +160,7 @@ jobs:
         PGPASSWORD: yugabyte
         YUGABYTE_TEST_DATABASE_AVAILABLE: 1
         YUGABYTE_TSERVER_REACHABLE: 1
+        YUGABYTE_SNAPSHOT_EXPORT_AVAILABLE: 1
         LOCAL_EXTENSION_REPO: 'build/release/repository'
       run: |
         make test

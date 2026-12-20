@@ -76,7 +76,9 @@ static void PostgresGetSnapshot(ClientContext &context, PostgresVersion version,
 	if (gstate.max_threads <= 1) {
 		return;
 	}
-	if (version.type_v == PostgresInstanceType::YUGABYTE) {
+	bool is_yugabyte = version.type_v == PostgresInstanceType::YUGABYTE;
+	if (is_yugabyte && bind_data.catalog_name.empty()) {
+		// only an attached catalog knows whether its YugabyteDB exports snapshots
 		return;
 	}
 	// SET TRANSACTION SNAPSHOT requires REPEATABLE READ or SERIALIZABLE
@@ -86,9 +88,20 @@ static void PostgresGetSnapshot(ClientContext &context, PostgresVersion version,
 		if (pg_catalog.isolation_level == PostgresIsolationLevel::READ_COMMITTED) {
 			return;
 		}
+		// a failed export would abort the transaction of the scan
+		if (is_yugabyte && !pg_catalog.GetYugabyteTopology().snapshot_export_available) {
+			return;
+		}
 	}
 	// reader threads can use the same snapshot
 	auto &con = gstate.GetConnection();
+	if (is_yugabyte) {
+		result = con.TryQuery(context, "SELECT pg_export_snapshot()");
+		if (result) {
+			gstate.snapshot = result->GetString(0, 0);
+		}
+		return;
+	}
 	// pg_stat_wal_receiver was introduced in PostgreSQL 9.6
 	if (version < PostgresVersion(9, 6, 0)) {
 		result = con.TryQuery(context, "SELECT pg_is_in_recovery(), pg_export_snapshot()");
@@ -358,8 +371,18 @@ static void PostgresScanConnect(ClientContext &context, PostgresConnection &conn
                                 AccessMode access_mode, PostgresIsolationLevel isolation_level,
                                 PostgresInstanceType instance_type = PostgresInstanceType::POSTGRES) {
 	if (instance_type == PostgresInstanceType::YUGABYTE) {
-		conn.Execute(context, PostgresTransaction::GetBeginTransactionQuery(PostgresIsolationLevel::REPEATABLE_READ,
-		                                                                    AccessMode::READ_ONLY));
+		string begin_query = PostgresTransaction::GetBeginTransactionQuery(PostgresIsolationLevel::REPEATABLE_READ,
+		                                                                   AccessMode::READ_ONLY);
+		conn.Execute(context, begin_query);
+		if (!snapshot.empty()) {
+			// a tserver that does not know the snapshot fails the import and aborts the transaction, the worker
+			// then starts a transaction of its own
+			auto import_result = conn.TryQuery(context, StringUtil::Format("SET TRANSACTION SNAPSHOT '%s'", snapshot));
+			if (!import_result) {
+				conn.Execute(context, "ROLLBACK");
+				conn.Execute(context, begin_query);
+			}
+		}
 	} else {
 		conn.Execute(context, PostgresTransaction::GetBeginTransactionQuery(isolation_level, access_mode));
 		if (!snapshot.empty()) {

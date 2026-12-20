@@ -1,0 +1,101 @@
+# name: test/sql/storage/attach_yugabyte_snapshot.test
+# description: Test that the workers of a parallel YugabyteDB scan read the snapshot that the main connection exports
+# group: [storage]
+
+require postgres_scanner
+
+require-env YUGABYTE_TEST_DATABASE_AVAILABLE
+
+# YugabyteDB exports snapshots only if the tservers run with ysql_enable_pg_export_snapshot, a preview flag
+require-env YUGABYTE_SNAPSHOT_EXPORT_AVAILABLE
+
+statement ok
+ATTACH 'dbname=postgresscanner' AS yb_setup (TYPE POSTGRES)
+
+statement ok
+CALL postgres_execute('yb_setup', 'DROP TABLE IF EXISTS snapshot_scan_4')
+
+statement ok
+CALL postgres_execute('yb_setup', 'CREATE TABLE snapshot_scan_4 (id INTEGER PRIMARY KEY, v TEXT) SPLIT INTO 4 TABLETS')
+
+statement ok
+CALL postgres_execute('yb_setup', 'INSERT INTO snapshot_scan_4 SELECT g, ''v'' || g FROM generate_series(1, 8000) g')
+
+statement ok
+DETACH yb_setup
+
+statement ok
+SET threads=4
+
+statement ok
+SET pg_yb_parallel_scan=true
+
+statement ok
+ATTACH 'dbname=postgresscanner' AS yb (TYPE POSTGRES)
+
+statement ok
+CALL enable_logging('PostgresQueryLog')
+
+# === the main connection exports one snapshot and every other worker imports it ===
+query II
+SELECT count(*), sum(id) FROM yb.snapshot_scan_4
+----
+8000	32004000
+
+query III
+SELECT
+	count(*) FILTER (WHERE query LIKE '%pg_export_snapshot%') AS exports,
+	count(*) FILTER (WHERE query LIKE 'SET TRANSACTION SNAPSHOT%') > 0 AS has_imports,
+	count(DISTINCT regexp_extract(query, 'SNAPSHOT ''([0-9a-f-]+)''', 1))
+		FILTER (WHERE query LIKE 'SET TRANSACTION SNAPSHOT%') AS imported_snapshots
+FROM duckdb_logs_parsed('PostgresQueryLog')
+----
+1	true	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# === a READ COMMITTED catalog cannot export a snapshot, its workers read without one ===
+statement ok
+DETACH yb
+
+statement ok
+ATTACH 'dbname=postgresscanner' AS yb_rc (TYPE POSTGRES, READ_ONLY, ISOLATION_LEVEL 'READ COMMITTED')
+
+# the attach itself tries an export to find out whether the tservers support it
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+SELECT count(*), sum(id) FROM yb_rc.snapshot_scan_4
+----
+8000	32004000
+
+query I
+SELECT count(*)
+FROM duckdb_logs_parsed('PostgresQueryLog')
+WHERE query LIKE '%pg_export_snapshot%' OR query LIKE 'SET TRANSACTION SNAPSHOT%'
+----
+0
+
+statement ok
+CALL disable_logging()
+
+# === Cleanup ===
+statement ok
+DETACH yb_rc
+
+statement ok
+RESET pg_yb_parallel_scan
+
+statement ok
+RESET threads
+
+statement ok
+ATTACH 'dbname=postgresscanner' AS yb_setup (TYPE POSTGRES)
+
+statement ok
+CALL postgres_execute('yb_setup', 'DROP TABLE IF EXISTS snapshot_scan_4')
+
+statement ok
+DETACH yb_setup
